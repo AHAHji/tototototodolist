@@ -26,20 +26,21 @@ const DEFAULT_SETTINGS = {
   dailyGoal: 5,
 };
 
+if (i < 0 || c < 0) throw new Error('fallback block not found');
 const STORAGE_KEY = 'mydaylist_fallback_tasks_v1';
-function loadFallbackTasks() { try { const raw = localStorage.getItem(STORAGE_KEY); return raw ? JSON.parse(raw) : []; } catch { return []; } }
+function loadFallbackTasks() { try { const raw = localStorage.getItem(STORAGE_KEY); const arr = raw ? JSON.parse(raw) : []; return Array.isArray(arr) ? arr.map((t) => ({ id: t.id, title: String(t.title ?? ''), done: Boolean(t.done ?? t.completed) })) : []; } catch { return []; } }
 function saveFallbackTasks(tasks) { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks)); } catch {} }
 function handleLocalFallback(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const u = new URL(path, window.location.origin);
   const filter = (u.searchParams.get('filter') || 'all').toLowerCase();
   let tasks = loadFallbackTasks();
-  const applyFilter = (list) => filter === 'active' ? list.filter((t) => !(t.completed || t.done)) : filter === 'completed' ? list.filter((t) => Boolean(t.completed || t.done)) : list;
-  if (method === 'GET') return { tasks: applyFilter(tasks), fallback: true };
-  if (method === 'POST') { const b = options.body ? JSON.parse(options.body) : {}; const nt = { id: Date.now(), title: b.title || b.text || 'Untitled task', completed: false, done: false, createdAt: new Date().toISOString() }; tasks = [nt, ...tasks]; saveFallbackTasks(tasks); return { task: nt, tasks: applyFilter(tasks), fallback: true }; }
-  if (method === 'PUT') { const parts = u.pathname.split('/').filter(Boolean); const idParam = parts[parts.length - 2]; const markDone = parts[parts.length - 1] === 'complete'; tasks = tasks.map((t) => String(t.id) === String(idParam) ? { ...t, completed: markDone, done: markDone } : t); saveFallbackTasks(tasks); return { tasks: applyFilter(tasks), fallback: true }; }
-  if (method === 'DELETE') { const parts = u.pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; tasks = last === 'completed' ? tasks.filter((t) => !(t.completed || t.done)) : tasks.filter((t) => String(t.id) !== String(last)); saveFallbackTasks(tasks); return { tasks: applyFilter(tasks), fallback: true }; }
-  return { tasks: applyFilter(tasks), fallback: true };
+  const filterList = (list) => { if (filter === 'active') return list.filter((t) => !t.done); if (filter === 'completed') return list.filter((t) => t.done); return list; };
+  if (method === 'GET') return filterList(tasks);
+  if (method === 'POST') { const b = options.body ? JSON.parse(options.body) : {}; const nt = { id: Date.now(), title: String(b.title || b.text || 'Untitled task').trim() || 'Untitled task', done: false }; tasks = [...tasks, nt]; saveFallbackTasks(tasks); return filterList(tasks); }
+  if (method === 'PUT') { const parts = u.pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; if (last === 'complete' || last === 'incomplete') { const idParam = parts[parts.length - 2]; const markDone = last === 'complete'; tasks = tasks.map((t) => String(t.id) === String(idParam) ? { ...t, done: markDone } : t); } else { const b = options.body ? JSON.parse(options.body) : {}; tasks = tasks.map((t) => String(t.id) === String(last) ? { ...t, title: b.title !== undefined ? String(b.title) : t.title } : t); } saveFallbackTasks(tasks); return filterList(tasks); }
+  if (method === 'DELETE') { const parts = u.pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; tasks = last === 'completed' ? tasks.filter((t) => !t.done) : tasks.filter((t) => String(t.id) !== String(last)); saveFallbackTasks(tasks); return filterList(tasks); }
+  return filterList(tasks);
 }
 async function api(path, options) {
   let response;
@@ -48,7 +49,6 @@ async function api(path, options) {
   if (!response.ok) throw new Error(data.error || ('Request failed (' + response.status + ').'));
   return data;
 }
-
 function getStoredValue(key, fallback) {
   try {
     return window.localStorage.getItem(key) || fallback;
