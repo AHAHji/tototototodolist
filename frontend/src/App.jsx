@@ -26,16 +26,26 @@ const DEFAULT_SETTINGS = {
   dailyGoal: 5,
 };
 
+const STORAGE_KEY = 'mydaylist_fallback_tasks_v1';
+function loadFallbackTasks() { try { const raw = localStorage.getItem(STORAGE_KEY); return raw ? JSON.parse(raw) : []; } catch { return []; } }
+function saveFallbackTasks(tasks) { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks)); } catch {} }
+function handleLocalFallback(path, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  const u = new URL(path, window.location.origin);
+  const filter = (u.searchParams.get('filter') || 'all').toLowerCase();
+  let tasks = loadFallbackTasks();
+  const applyFilter = (list) => filter === 'active' ? list.filter((t) => !(t.completed || t.done)) : filter === 'completed' ? list.filter((t) => Boolean(t.completed || t.done)) : list;
+  if (method === 'GET') return { tasks: applyFilter(tasks), fallback: true };
+  if (method === 'POST') { const b = options.body ? JSON.parse(options.body) : {}; const nt = { id: Date.now(), title: b.title || b.text || 'Untitled task', completed: false, done: false, createdAt: new Date().toISOString() }; tasks = [nt, ...tasks]; saveFallbackTasks(tasks); return { task: nt, tasks: applyFilter(tasks), fallback: true }; }
+  if (method === 'PUT') { const parts = u.pathname.split('/').filter(Boolean); const idParam = parts[parts.length - 2]; const markDone = parts[parts.length - 1] === 'complete'; tasks = tasks.map((t) => String(t.id) === String(idParam) ? { ...t, completed: markDone, done: markDone } : t); saveFallbackTasks(tasks); return { tasks: applyFilter(tasks), fallback: true }; }
+  if (method === 'DELETE') { const parts = u.pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; tasks = last === 'completed' ? tasks.filter((t) => !(t.completed || t.done)) : tasks.filter((t) => String(t.id) !== String(last)); saveFallbackTasks(tasks); return { tasks: applyFilter(tasks), fallback: true }; }
+  return { tasks: applyFilter(tasks), fallback: true };
+}
 async function api(path, options) {
   let response;
-  try {
-    response = await fetch(path, options);
-  } catch {
-    throw new Error('Can’t reach the bridge. Start it with npm start in the bridge folder.');
-  }
-
+  try { response = await fetch(path, options); } catch { return handleLocalFallback(path, options); }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
+  if (!response.ok) throw new Error(data.error || ('Request failed (' + response.status + ').'));
   return data;
 }
 
