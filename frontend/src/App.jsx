@@ -28,27 +28,20 @@ const DEFAULT_SETTINGS = {
 
 if (i < 0 || c < 0) throw new Error('fallback block not found');
 const STORAGE_KEY = 'mydaylist_fallback_tasks_v1';
-function loadFallbackTasks() { try { const raw = localStorage.getItem(STORAGE_KEY); const arr = raw ? JSON.parse(raw) : []; return Array.isArray(arr) ? arr.map((t) => ({ id: t.id, title: String(t.title ?? ''), done: Boolean(t.done ?? t.completed) })) : []; } catch { return []; } }
-function saveFallbackTasks(tasks) { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks)); } catch {} }
-function handleLocalFallback(path, options = {}) {
-  const method = (options.method || 'GET').toUpperCase();
-  const u = new URL(path, window.location.origin);
-  const filter = (u.searchParams.get('filter') || 'all').toLowerCase();
-  let tasks = loadFallbackTasks();
-  const filterList = (list) => { if (filter === 'active') return list.filter((t) => !t.done); if (filter === 'completed') return list.filter((t) => t.done); return list; };
-  if (method === 'GET') return filterList(tasks);
-  if (method === 'POST') { const b = options.body ? JSON.parse(options.body) : {}; const nt = { id: Date.now(), title: String(b.title || b.text || 'Untitled task').trim() || 'Untitled task', done: false }; tasks = [...tasks, nt]; saveFallbackTasks(tasks); return filterList(tasks); }
-  if (method === 'PUT') { const parts = u.pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; if (last === 'complete' || last === 'incomplete') { const idParam = parts[parts.length - 2]; const markDone = last === 'complete'; tasks = tasks.map((t) => String(t.id) === String(idParam) ? { ...t, done: markDone } : t); } else { const b = options.body ? JSON.parse(options.body) : {}; tasks = tasks.map((t) => String(t.id) === String(last) ? { ...t, title: b.title !== undefined ? String(b.title) : t.title } : t); } saveFallbackTasks(tasks); return filterList(tasks); }
-  if (method === 'DELETE') { const parts = u.pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; tasks = last === 'completed' ? tasks.filter((t) => !t.done) : tasks.filter((t) => String(t.id) !== String(last)); saveFallbackTasks(tasks); return filterList(tasks); }
-  return filterList(tasks);
-}
-async function api(path, options) {
-  let response;
-  try { response = await fetch(path, options); } catch { return handleLocalFallback(path, options); }
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || ('Request failed (' + response.status + ').'));
-  return data;
-}
+function pickTitle(t) { if (t.title !== undefined) return String(t.title); return ''; }
+function pickDone(t) { if (t.done !== undefined) return Boolean(t.done); return Boolean(t.completed); }
+function mapTask(t) { return { id: t.id, title: pickTitle(t), done: pickDone(t) }; }
+function loadFallbackTasks() { try { const r = localStorage.getItem(K); if (!r) return []; const x = JSON.parse(r); return Array.isArray(x) ? x.map(mapTask) : []; } catch (e) { return []; } }
+function saveFallbackTasks(t) { try { localStorage.setItem(K, JSON.stringify(t)); } catch (e) {} }
+function filterBy(list, f) { if (f === 'active') return list.filter(function(x) { return !x.done; }); if (f === 'completed') return list.filter(function(x) { return x.done; }); return list; }
+function parseMethod(options) { if (!options) return 'GET'; if (!options.method) return 'GET'; return String(options.method).toUpperCase(); }
+function parseFilter(u) { const f = u.searchParams.get('filter'); if (!f) return 'all'; return String(f).toLowerCase(); }
+function parseBody(options) { if (!options) return {}; if (!options.body) return {}; return JSON.parse(options.body); }
+function newTitleFrom(body) { const raw = body.title ? body.title : body.text; const clean = raw ? String(raw).trim() : ''; return clean ? clean : 'Untitled task'; }
+function applyPut(t, pathname, body) { const parts = pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; if (last === 'complete') { const idp = parts[parts.length - 2]; return t.map(function(x) { return String(x.id) === String(idp) ? Object.assign({}, x, { done: true }) : x; }); } if (last === 'incomplete') { const idp = parts[parts.length - 2]; return t.map(function(x) { return String(x.id) === String(idp) ? Object.assign({}, x, { done: false }) : x; }); } return t.map(function(x) { return String(x.id) === String(last) ? Object.assign({}, x, { title: body.title !== undefined ? String(body.title) : x.title }) : x; }); }
+function applyDelete(t, pathname) { const parts = pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; if (last === 'completed') return t.filter(function(x) { return !x.done; }); return t.filter(function(x) { return String(x.id) !== String(last); }); }
+function handleLocalFallback(path, options) { const m = parseMethod(options); const u = new URL(path, window.location.origin); const f = parseFilter(u); let t = loadFallbackTasks(); if (m === 'GET') return filterBy(t, f); if (m === 'POST') { const body = parseBody(options); t = t.concat([{ id: Date.now(), title: newTitleFrom(body), done: false }]); saveFallbackTasks(t); return filterBy(t, f); } if (m === 'PUT') { t = applyPut(t, u.pathname, parseBody(options)); saveFallbackTasks(t); return filterBy(t, f); } if (m === 'DELETE') { t = applyDelete(t, u.pathname); saveFallbackTasks(t); return filterBy(t, f); } return filterBy(t, f); }
+async function api(path, options) { let res; try { res = await fetch(path, options); } catch (e) { return handleLocalFallback(path, options); } const data = await res.json().catch(function() { return {}; }); if (!res.ok) throw new Error(data.error ? data.error : 'Request failed'); return data; }
 function getStoredValue(key, fallback) {
   try {
     return window.localStorage.getItem(key) || fallback;
