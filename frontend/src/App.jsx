@@ -26,22 +26,117 @@ const DEFAULT_SETTINGS = {
   dailyGoal: 5,
 };
 
-if (i < 0 || c < 0) throw new Error('fallback block not found');
 const STORAGE_KEY = 'mydaylist_fallback_tasks_v1';
-function pickTitle(t) { if (t.title !== undefined) return String(t.title); return ''; }
-function pickDone(t) { if (t.done !== undefined) return Boolean(t.done); return Boolean(t.completed); }
-function mapTask(t) { return { id: t.id, title: pickTitle(t), done: pickDone(t) }; }
-function loadFallbackTasks() { try { const r = localStorage.getItem(K); if (!r) return []; const x = JSON.parse(r); return Array.isArray(x) ? x.map(mapTask) : []; } catch (e) { return []; } }
-function saveFallbackTasks(t) { try { localStorage.setItem(K, JSON.stringify(t)); } catch (e) {} }
-function filterBy(list, f) { if (f === 'active') return list.filter(function(x) { return !x.done; }); if (f === 'completed') return list.filter(function(x) { return x.done; }); return list; }
-function parseMethod(options) { if (!options) return 'GET'; if (!options.method) return 'GET'; return String(options.method).toUpperCase(); }
-function parseFilter(u) { const f = u.searchParams.get('filter'); if (!f) return 'all'; return String(f).toLowerCase(); }
-function parseBody(options) { if (!options) return {}; if (!options.body) return {}; return JSON.parse(options.body); }
-function newTitleFrom(body) { const raw = body.title ? body.title : body.text; const clean = raw ? String(raw).trim() : ''; return clean ? clean : 'Untitled task'; }
-function applyPut(t, pathname, body) { const parts = pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; if (last === 'complete') { const idp = parts[parts.length - 2]; return t.map(function(x) { return String(x.id) === String(idp) ? Object.assign({}, x, { done: true }) : x; }); } if (last === 'incomplete') { const idp = parts[parts.length - 2]; return t.map(function(x) { return String(x.id) === String(idp) ? Object.assign({}, x, { done: false }) : x; }); } return t.map(function(x) { return String(x.id) === String(last) ? Object.assign({}, x, { title: body.title !== undefined ? String(body.title) : x.title }) : x; }); }
-function applyDelete(t, pathname) { const parts = pathname.split('/').filter(Boolean); const last = parts[parts.length - 1]; if (last === 'completed') return t.filter(function(x) { return !x.done; }); return t.filter(function(x) { return String(x.id) !== String(last); }); }
-function handleLocalFallback(path, options) { const m = parseMethod(options); const u = new URL(path, window.location.origin); const f = parseFilter(u); let t = loadFallbackTasks(); if (m === 'GET') return filterBy(t, f); if (m === 'POST') { const body = parseBody(options); t = t.concat([{ id: Date.now(), title: newTitleFrom(body), done: false }]); saveFallbackTasks(t); return filterBy(t, f); } if (m === 'PUT') { t = applyPut(t, u.pathname, parseBody(options)); saveFallbackTasks(t); return filterBy(t, f); } if (m === 'DELETE') { t = applyDelete(t, u.pathname); saveFallbackTasks(t); return filterBy(t, f); } return filterBy(t, f); }
-async function api(path, options) { return nextApi(path, options); }
+function normalizeTasks(tasks) {
+  if (!Array.isArray(tasks)) return [];
+  return tasks
+    .filter((task) => task && typeof task === 'object' && !Array.isArray(task)
+      && (typeof task.id === 'string' || (typeof task.id === 'number' && Number.isFinite(task.id))))
+    .map((task) => ({
+      id: task.id,
+      title: task.title === undefined ? '' : String(task.title),
+      done: task.done === undefined ? Boolean(task.completed) : Boolean(task.done),
+    }));
+}
+
+function loadFallbackTasks() {
+  try {
+    const stored = window.localStorage.getItem(STORAGE_KEY);
+    return stored ? normalizeTasks(JSON.parse(stored)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveFallbackTasks(tasks) {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalizeTasks(tasks)));
+  } catch {}
+}
+
+function filterBy(tasks, filter) {
+  if (filter === 'active' || filter === 'pending') return tasks.filter((task) => !task.done);
+  if (filter === 'completed') return tasks.filter((task) => task.done);
+  return tasks;
+}
+
+function parseMethod(options) {
+  return options?.method ? String(options.method).toUpperCase() : 'GET';
+}
+
+function parseFilter(url) {
+  return String(url.searchParams.get('filter') || 'all').toLowerCase();
+}
+
+function parseBody(options) {
+  if (typeof options?.body !== 'string') return {};
+  try {
+    const body = JSON.parse(options.body);
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  } catch {
+    return {};
+  }
+}
+
+function newTitleFrom(body) {
+  const raw = body.title || body.text;
+  const title = raw ? String(raw).trim() : '';
+  return title || 'Untitled task';
+}
+
+function applyPut(tasks, pathname, body) {
+  const parts = pathname.split('/').filter(Boolean);
+  const last = parts[parts.length - 1];
+  if (last === 'complete' || last === 'incomplete') {
+    const id = parts[parts.length - 2];
+    return tasks.map((task) => String(task.id) === String(id)
+      ? { ...task, done: last === 'complete' }
+      : task);
+  }
+  return tasks.map((task) => String(task.id) === String(last)
+    ? { ...task, title: body.title === undefined ? task.title : String(body.title) }
+    : task);
+}
+
+function applyDelete(tasks, pathname) {
+  const parts = pathname.split('/').filter(Boolean);
+  const last = parts[parts.length - 1];
+  if (last === 'completed') return tasks.filter((task) => !task.done);
+  return tasks.filter((task) => String(task.id) !== String(last));
+}
+
+function handleLocalFallback(path, options) {
+  const method = parseMethod(options);
+  const url = new URL(path, window.location.origin);
+  const filter = parseFilter(url);
+  let tasks = loadFallbackTasks();
+  if (method === 'POST') {
+    tasks = [...tasks, { id: Date.now(), title: newTitleFrom(parseBody(options)), done: false }];
+  } else if (method === 'PUT') {
+    tasks = applyPut(tasks, url.pathname, parseBody(options));
+  } else if (method === 'DELETE') {
+    tasks = applyDelete(tasks, url.pathname);
+  }
+  if (method !== 'GET') saveFallbackTasks(tasks);
+  return filterBy(tasks, filter);
+}
+
+async function nextApi(path, options) {
+  const response = await fetch(path, options);
+  if (!response.ok) throw new Error(`Task API request failed with status ${response.status}.`);
+  return response.json();
+}
+
+async function api(path, options) {
+  const filter = parseFilter(new URL(path, window.location.origin));
+  try {
+    const response = await nextApi(path, options);
+    if (!Array.isArray(response)) throw new TypeError('Task API returned an unexpected response.');
+    return filterBy(normalizeTasks(response), filter);
+  } catch {
+    return filterBy(normalizeTasks(handleLocalFallback(path, options)), filter);
+  }
+}
 function getStoredValue(key, fallback) {
   try {
     return window.localStorage.getItem(key) || fallback;
