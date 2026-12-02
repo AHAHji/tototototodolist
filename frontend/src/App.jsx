@@ -11,11 +11,13 @@ import ShortcutsModal from './ShortcutsModal.jsx';
 import SplashLoader from './SplashLoader.jsx';
 import TaskItem from './TaskItem.jsx';
 
-const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://localhost:8080').replace(/\/+$/, '');
-// Use Vite's local bridge proxy in development; production requests use the configured origin.
-const API_URL = import.meta.env.DEV && !import.meta.env.VITE_API_URL
-  ? '/api/tasks'
-  : `${API_ORIGIN}/api/tasks`;
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1']);
+const IS_LOCAL_HOST = LOCAL_HOSTNAMES.has(window.location.hostname);
+const BRIDGE_ORIGIN = 'http://localhost:8080';
+const REMOTE_API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const API_ORIGIN = IS_LOCAL_HOST ? BRIDGE_ORIGIN : REMOTE_API_ORIGIN;
+const API_URL = `${API_ORIGIN}/api/tasks`;
+const USE_BROWSER_FALLBACK = !IS_LOCAL_HOST && !API_ORIGIN;
 const SETTINGS_STORAGE_KEY = 'mydaylist-settings';
 const DAILY_STORAGE_KEY = 'mydaylist-daily-progress';
 const DEFAULT_SETTINGS = {
@@ -123,17 +125,46 @@ function handleLocalFallback(path, options) {
 
 async function nextApi(path, options) {
   const response = await fetch(path, options);
-  if (!response.ok) throw new Error(`Task API request failed with status ${response.status}.`);
+  if (!response.ok) {
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    const error = new Error(payload?.error || `Task API request failed with status ${response.status}.`);
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
 }
 
-async function api(path, options) {
+async function api(path, options, onConnectionChange) {
+  if (USE_BROWSER_FALLBACK) {
+    onConnectionChange('fallback');
+    return normalizeTasks(handleLocalFallback(path, options));
+  }
+
   const filter = parseFilter(new URL(path, window.location.origin));
   try {
     const response = await nextApi(path, options);
     if (!Array.isArray(response)) throw new TypeError('Task API returned an unexpected response.');
+    onConnectionChange(IS_LOCAL_HOST ? 'bridge' : 'service');
     return filterBy(normalizeTasks(response), filter);
-  } catch {
+  } catch (requestError) {
+    if (IS_LOCAL_HOST) {
+      if (Number.isInteger(requestError.status) && requestError.status < 500) {
+        onConnectionChange('bridge');
+        throw requestError;
+      }
+      onConnectionChange('offline');
+      throw new Error(
+        `C++ Bridge at ${BRIDGE_ORIGIN} is unavailable. Task changes cannot be saved until it is running. `
+        + `Start it with "npm start" in the bridge folder. (${requestError.message})`
+      );
+    }
+
+    onConnectionChange('fallback');
     return filterBy(normalizeTasks(handleLocalFallback(path, options)), filter);
   }
 }
@@ -318,7 +349,7 @@ export default function App() {
   const [newTitle, setNewTitle] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [online, setOnline] = useState(false);
+  const [connectionMode, setConnectionMode] = useState(USE_BROWSER_FALLBACK ? 'fallback' : 'checking');
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
   const [settings, setSettings] = useState(getSettings);
@@ -430,15 +461,13 @@ export default function App() {
     const timer = window.setTimeout(async () => {
       try {
         // The C++ CLI has status filters but no text-search option; refresh its list before narrowing titles.
-        const result = await api(`${API_URL}?filter=${filter}`);
+        const result = await api(`${API_URL}?filter=${filter}`, undefined, setConnectionMode);
         if (current) {
           setVisibleTasks(orderVisibleTasks(result, settings));
-          setOnline(true);
         }
       } catch (requestError) {
         if (current) {
           setToast(requestError.message);
-          if (requestError.message.startsWith('Can’t reach')) setOnline(false);
         }
       }
     }, 140);
@@ -453,14 +482,12 @@ export default function App() {
     setError('');
     try {
       const [all, shown] = await Promise.all([
-        api(API_URL),
-        api(`${API_URL}?filter=${selectedFilter}`),
+        api(API_URL, undefined, setConnectionMode),
+        api(`${API_URL}?filter=${selectedFilter}`, undefined, setConnectionMode),
       ]);
       setTasks(all);
       setVisibleTasks(orderVisibleTasks(shown, settings));
-      setOnline(true);
     } catch (requestError) {
-      setOnline(false);
       setError(requestError.message);
       setToast(requestError.message);
     } finally {
@@ -486,7 +513,6 @@ export default function App() {
       const updatedTasks = await action();
       setTasks(updatedTasks);
       setVisibleTasks(orderVisibleTasks(visibleForFilter(updatedTasks, filter), settings));
-      setOnline(true);
       if (options.playChime && settings.sound) {
         try {
           if (!playCompletionChime()) setToast('Audio feedback is unavailable in this browser.');
@@ -506,7 +532,6 @@ export default function App() {
       if (options.dailyIncrement) setDailyProgress(previousDailyProgress);
       setError(requestError.message);
       setToast(requestError.message);
-      if (requestError.message.startsWith('Can’t reach')) setOnline(false);
       return false;
     } finally {
       setBusy(false);
@@ -529,7 +554,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title }),
-      }),
+      }, setConnectionMode),
       (current) => [...current, { id: -Date.now(), done: false, title }]
     );
     if (succeeded) setNewTitle('');
@@ -538,7 +563,7 @@ export default function App() {
   async function toggleTask(task) {
     const done = !task.done;
     await runAction(
-      () => api(`${API_URL}/${task.id}/${done ? 'complete' : 'incomplete'}`, { method: 'PUT' }),
+      () => api(`${API_URL}/${task.id}/${done ? 'complete' : 'incomplete'}`, { method: 'PUT' }, setConnectionMode),
       (current) => current.map((item) => item.id === task.id ? { ...item, done } : item),
       { dailyIncrement: done ? task : null, playChime: done, celebrate: done }
     );
@@ -546,14 +571,14 @@ export default function App() {
 
   async function removeTask(task) {
     await runAction(
-      () => api(`${API_URL}/${task.id}`, { method: 'DELETE' }),
+      () => api(`${API_URL}/${task.id}`, { method: 'DELETE' }, setConnectionMode),
       (current) => current.filter((item) => item.id !== task.id)
     );
   }
 
   async function clearCompleted() {
     await runAction(
-      () => api(`${API_URL}/completed`, { method: 'DELETE' }),
+      () => api(`${API_URL}/completed`, { method: 'DELETE' }, setConnectionMode),
       (current) => current.filter((task) => !task.done)
     );
   }
@@ -565,7 +590,7 @@ export default function App() {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title }),
-        }),
+        }, setConnectionMode),
       (current) => current.map((task) => task.id === id ? { ...task, title } : task)
     );
   }
@@ -576,13 +601,11 @@ export default function App() {
     setError('');
     setLoading(true);
     try {
-      const result = await api(`${API_URL}?filter=${nextFilter}`);
+      const result = await api(`${API_URL}?filter=${nextFilter}`, undefined, setConnectionMode);
       setVisibleTasks(orderVisibleTasks(result, settings));
-      setOnline(true);
     } catch (requestError) {
       setError(requestError.message);
       setToast(requestError.message);
-      setOnline(false);
     } finally {
       setLoading(false);
     }
@@ -635,8 +658,7 @@ export default function App() {
           completed={completedCount}
           remaining={remainingCount}
           progress={completionPercent}
-          online={online}
-          loading={loading}
+          connectionMode={connectionMode}
           onOpenSettings={() => setSettingsOpen(true)}
         />
 

@@ -49,11 +49,44 @@ export default function HeroSection({
   completed,
   remaining,
   progress,
-  online,
-  loading,
+  connectionMode,
   animationSpeed,
   onOpenSettings,
 }) {
+  const connectionStatus = {
+    bridge: {
+      label: 'Synced with C++ Bridge (localhost:8080)',
+      description: 'Tasks are saved by the local C++ bridge.',
+      connected: true,
+    },
+    service: {
+      label: 'Connected to task API service',
+      description: 'Tasks are synced with the configured task API.',
+      connected: true,
+    },
+    fallback: {
+      label: 'Offline / Browser Fallback',
+      description: 'Tasks are stored in this browser, not in the C++ backend.',
+      connected: false,
+    },
+    offline: {
+      label: 'C++ Bridge offline · changes not saved',
+      description: 'Start the bridge at localhost:8080 to save task changes.',
+      connected: false,
+    },
+    checking: {
+      label: 'Connecting to C++ Bridge (localhost:8080)…',
+      description: 'Checking the local C++ bridge connection.',
+      connected: false,
+    },
+  }[connectionMode] || {
+    label: 'Offline / Browser Fallback',
+    description: 'Tasks are stored in this browser, not in the C++ backend.',
+    connected: false,
+  };
+  const statusClass = connectionMode === 'fallback'
+    ? 'is-fallback'
+    : connectionMode === 'offline' ? 'is-offline' : '';
   const reducedMotion = useReducedMotion() || animationSpeed === 'reduced';
   const circumference = 2 * Math.PI * 37;
   const cardRef = useRef(null);
@@ -107,18 +140,20 @@ export default function HeroSection({
         <MyDayListLogo size={32} />
         <div className="header-controls">
           <motion.span
-            className={`engine-pill ${online ? 'is-online' : ''}`}
+            className={`engine-pill ${statusClass} ${connectionStatus.connected ? 'is-online' : ''}`}
             role="status"
+            title={connectionStatus.description}
+            aria-label={connectionStatus.label}
             initial={reducedMotion ? false : { opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: .32, delay: .08 }}
           >
             <motion.span
               className="engine-pulse"
-              animate={online && !reducedMotion ? { scale: [1, 1.36, 1], opacity: [.8, 1, .8] } : undefined}
+              animate={connectionStatus.connected && !reducedMotion ? { scale: [1, 1.36, 1], opacity: [.8, 1, .8] } : undefined}
               transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
             />
-            <span>{online ? 'Powered by C++ Engine' : loading ? 'Waking up the C++ Engine' : 'C++ Engine offline'}</span>
+            <span>{connectionStatus.label}</span>
           </motion.span>
           <span className="header-divider" aria-hidden="true" />
           <button

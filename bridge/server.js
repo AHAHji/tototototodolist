@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(directory, '..');
+const backendDirectory = path.join(root, 'backend');
+const taskFilePath = path.join(backendDirectory, 'tasks.txt');
 const executablePath = path.join(
-  root,
-  'backend',
+  backendDirectory,
   process.platform === 'win32' ? 'todo.exe' : 'todo'
 );
 const port = Number(process.env.PORT || 8080);
@@ -26,7 +27,7 @@ if (build.error || build.status !== 0 || !fs.existsSync(executablePath)) {
 console.log(build.stdout.trim());
 
 const cppProcess = spawn(executablePath, [], {
-  cwd: path.join(root, 'backend'),
+  cwd: backendDirectory,
   stdio: ['pipe', 'pipe', 'pipe'],
 });
 cppProcess.stdout.setEncoding('utf8');
@@ -116,12 +117,23 @@ function waitForPrompt(...markers) {
 const ready = waitForPrompt('Enter choice: ');
 let commandQueue = Promise.resolve();
 
-function runCppCommand(command, description) {
+function logTaskFileState() {
+  try {
+    const contents = fs.readFileSync(taskFilePath, 'utf8');
+    const taskCount = contents.split(/\r?\n/).filter((line) => line.length > 0).length;
+    console.log(`[bridge] Saved ${taskFilePath} (${taskCount} tasks).`);
+  } catch (error) {
+    console.error(`[bridge] Could not read ${taskFilePath}: ${error.message}`);
+  }
+}
+
+function runCppCommand(command, mutatesTasks = false) {
   const next = commandQueue.then(async () => {
     await ready;
     if (processFailure) throw processFailure;
-    console.log(`[bridge] ${description}`);
-    return command();
+    const result = await command();
+    if (mutatesTasks) logTaskFileState();
+    return result;
   });
   commandQueue = next.catch(() => {});
   return next;
@@ -132,6 +144,23 @@ function writeInput(value) {
     throw processFailure || new Error('todo.cpp input stream is unavailable.');
   }
   cppProcess.stdin.write(`${value}\n`);
+}
+
+function writeMenuChoice(choice) {
+  const labels = {
+    0: 'exit',
+    1: 'add task',
+    2: 'view all tasks',
+    3: 'view pending tasks',
+    4: 'view completed tasks',
+    5: 'mark task complete',
+    6: 'mark task incomplete',
+    7: 'edit task',
+    8: 'remove task',
+    9: 'clear completed tasks',
+  };
+  console.log(`[bridge] C++ menu choice ${choice}: ${labels[choice] || 'unknown'}`);
+  writeInput(choice);
 }
 
 function parseTasks(output) {
@@ -154,7 +183,7 @@ function parseTasks(output) {
 
 async function listTasks(filter = 'all') {
   const choices = { all: '2', pending: '3', completed: '4' };
-  writeInput(choices[filter]);
+  writeMenuChoice(choices[filter]);
   const { text } = await waitForPrompt('Enter choice: ');
   return parseTasks(text);
 }
@@ -164,7 +193,7 @@ async function getAllTasks() {
 }
 
 async function addTask(title) {
-  writeInput('1');
+  writeMenuChoice('1');
   await waitForPrompt('Enter task: ');
   writeInput(title);
   const { text } = await waitForPrompt('Enter choice: ');
@@ -173,7 +202,7 @@ async function addTask(title) {
 }
 
 async function setTaskCompletion(id, done) {
-  writeInput(done ? '5' : '6');
+  writeMenuChoice(done ? '5' : '6');
   await waitForPrompt(
     done ? 'Enter task number to mark complete: ' : 'Enter task number to mark incomplete: '
   );
@@ -184,7 +213,7 @@ async function setTaskCompletion(id, done) {
 }
 
 async function editTask(id, title) {
-  writeInput('7');
+  writeMenuChoice('7');
   await waitForPrompt('Enter task number to edit: ');
   writeInput(id);
   const result = await waitForPrompt('Enter new task title: ', 'Enter choice: ');
@@ -195,7 +224,7 @@ async function editTask(id, title) {
 }
 
 async function removeTask(id) {
-  writeInput('8');
+  writeMenuChoice('8');
   await waitForPrompt('Enter task number to remove: ');
   writeInput(id);
   const { text } = await waitForPrompt('Enter choice: ');
@@ -204,7 +233,7 @@ async function removeTask(id) {
 }
 
 async function clearCompletedTasks() {
-  writeInput('9');
+  writeMenuChoice('9');
   await waitForPrompt('Enter choice: ');
   return getAllTasks();
 }
@@ -252,6 +281,7 @@ function parseTaskId(value) {
 }
 
 async function handleRequest(req, res) {
+  console.log(`[bridge] HTTP ${req.method} ${req.url || '/'}`);
   if (req.method === 'OPTIONS') return sendJson(res, 204, {});
 
   const url = new URL(req.url || '/', 'http://localhost');
@@ -263,10 +293,7 @@ async function handleRequest(req, res) {
       if (!['all', 'pending', 'completed'].includes(filter)) {
         throw new HttpError(400, 'Filter must be all, pending, or completed.');
       }
-      return sendJson(res, 200, await runCppCommand(
-        () => listTasks(filter),
-        `GET /api/tasks -> list ${filter}`
-      ));
+      return sendJson(res, 200, await runCppCommand(() => listTasks(filter)));
     }
 
     if (req.method === 'POST' && pathname === '/api/tasks') {
@@ -274,10 +301,7 @@ async function handleRequest(req, res) {
       if (typeof body.title !== 'string') throw new HttpError(400, 'Title is required.');
       const title = body.title.replace(/[\r\n]+/g, ' ').trim();
       if (!title) throw new HttpError(400, 'Title is required.');
-      return sendJson(res, 201, await runCppCommand(
-        () => addTask(title),
-        'POST /api/tasks -> add task'
-      ));
+      return sendJson(res, 201, await runCppCommand(() => addTask(title), true));
     }
 
     if (req.method === 'PUT' && pathname.startsWith('/api/tasks/')) {
@@ -286,10 +310,7 @@ async function handleRequest(req, res) {
 
       if (segments.length === 2 && ['complete', 'incomplete'].includes(segments[1])) {
         const done = segments[1] === 'complete';
-        return sendJson(res, 200, await runCppCommand(
-          () => setTaskCompletion(id, done),
-          `PUT /api/tasks/${id}/${segments[1]}`
-        ));
+        return sendJson(res, 200, await runCppCommand(() => setTaskCompletion(id, done), true));
       }
 
       if (segments.length !== 1) throw new HttpError(404, 'Endpoint not found.');
@@ -297,25 +318,16 @@ async function handleRequest(req, res) {
       if (typeof body.title !== 'string') throw new HttpError(400, 'New title is required.');
       const title = body.title.replace(/[\r\n]+/g, ' ').trim();
       if (!title) throw new HttpError(400, 'New title is required.');
-      return sendJson(res, 200, await runCppCommand(
-        () => editTask(id, title),
-        `PUT /api/tasks/${id} -> edit task`
-      ));
+      return sendJson(res, 200, await runCppCommand(() => editTask(id, title), true));
     }
 
     if (req.method === 'DELETE' && pathname === '/api/tasks/completed') {
-      return sendJson(res, 200, await runCppCommand(
-        clearCompletedTasks,
-        'DELETE /api/tasks/completed -> clear completed tasks'
-      ));
+      return sendJson(res, 200, await runCppCommand(clearCompletedTasks, true));
     }
 
     if (req.method === 'DELETE' && pathname.startsWith('/api/tasks/')) {
       const id = parseTaskId(pathname.slice('/api/tasks/'.length));
-      return sendJson(res, 200, await runCppCommand(
-        () => removeTask(id),
-        `DELETE /api/tasks/${id} -> remove task`
-      ));
+      return sendJson(res, 200, await runCppCommand(() => removeTask(id), true));
     }
 
     return sendJson(res, 404, { error: 'Endpoint not found.' });
@@ -337,7 +349,7 @@ server.listen(port, () => {
 
 function shutdown() {
   server.close(() => {
-    if (!processFailure && cppProcess.stdin.writable) writeInput('0');
+    if (!processFailure && cppProcess.stdin.writable) writeMenuChoice('0');
   });
 }
 

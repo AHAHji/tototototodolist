@@ -161,6 +161,8 @@ button:active:not(:disabled) { transform: scale(.98); }
   letter-spacing: .01em;
 }
 .engine-pill.is-online { color: var(--ink-soft); }
+.engine-pill.is-fallback { color: #d7a65a; }
+.engine-pill.is-offline { color: #e27d7d; }
 .engine-pulse {
   width: 6px;
   height: 6px;
@@ -172,6 +174,8 @@ button:active:not(:disabled) { transform: scale(.98); }
   background: #55c58a;
   box-shadow: 0 0 0 3px rgba(85, 197, 138, .11), 0 0 10px rgba(85, 197, 138, .42);
 }
+.engine-pill.is-fallback .engine-pulse { background: #d7a65a; }
+.engine-pill.is-offline .engine-pulse { background: #e27d7d; }
 .header-divider { width: 1px; height: 18px; background: var(--line-strong); }
 .theme-toggle {
   width: 47px;
