@@ -25,7 +25,10 @@ if (build.error || build.status !== 0 || !fs.existsSync(executablePath)) {
 }
 console.log(build.stdout.trim());
 
-const cppProcess = spawn(executablePath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+const cppProcess = spawn(executablePath, [], {
+  cwd: path.join(root, 'backend'),
+  stdio: ['pipe', 'pipe', 'pipe'],
+});
 cppProcess.stdout.setEncoding('utf8');
 cppProcess.stderr.setEncoding('utf8');
 
@@ -113,10 +116,11 @@ function waitForPrompt(...markers) {
 const ready = waitForPrompt('Enter choice: ');
 let commandQueue = Promise.resolve();
 
-function runCppCommand(command) {
+function runCppCommand(command, description) {
   const next = commandQueue.then(async () => {
     await ready;
     if (processFailure) throw processFailure;
+    console.log(`[bridge] ${description}`);
     return command();
   });
   commandQueue = next.catch(() => {});
@@ -259,7 +263,10 @@ async function handleRequest(req, res) {
       if (!['all', 'pending', 'completed'].includes(filter)) {
         throw new HttpError(400, 'Filter must be all, pending, or completed.');
       }
-      return sendJson(res, 200, await runCppCommand(() => listTasks(filter)));
+      return sendJson(res, 200, await runCppCommand(
+        () => listTasks(filter),
+        `GET /api/tasks -> list ${filter}`
+      ));
     }
 
     if (req.method === 'POST' && pathname === '/api/tasks') {
@@ -267,7 +274,10 @@ async function handleRequest(req, res) {
       if (typeof body.title !== 'string') throw new HttpError(400, 'Title is required.');
       const title = body.title.replace(/[\r\n]+/g, ' ').trim();
       if (!title) throw new HttpError(400, 'Title is required.');
-      return sendJson(res, 201, await runCppCommand(() => addTask(title)));
+      return sendJson(res, 201, await runCppCommand(
+        () => addTask(title),
+        'POST /api/tasks -> add task'
+      ));
     }
 
     if (req.method === 'PUT' && pathname.startsWith('/api/tasks/')) {
@@ -276,7 +286,10 @@ async function handleRequest(req, res) {
 
       if (segments.length === 2 && ['complete', 'incomplete'].includes(segments[1])) {
         const done = segments[1] === 'complete';
-        return sendJson(res, 200, await runCppCommand(() => setTaskCompletion(id, done)));
+        return sendJson(res, 200, await runCppCommand(
+          () => setTaskCompletion(id, done),
+          `PUT /api/tasks/${id}/${segments[1]}`
+        ));
       }
 
       if (segments.length !== 1) throw new HttpError(404, 'Endpoint not found.');
@@ -284,16 +297,25 @@ async function handleRequest(req, res) {
       if (typeof body.title !== 'string') throw new HttpError(400, 'New title is required.');
       const title = body.title.replace(/[\r\n]+/g, ' ').trim();
       if (!title) throw new HttpError(400, 'New title is required.');
-      return sendJson(res, 200, await runCppCommand(() => editTask(id, title)));
+      return sendJson(res, 200, await runCppCommand(
+        () => editTask(id, title),
+        `PUT /api/tasks/${id} -> edit task`
+      ));
     }
 
     if (req.method === 'DELETE' && pathname === '/api/tasks/completed') {
-      return sendJson(res, 200, await runCppCommand(clearCompletedTasks));
+      return sendJson(res, 200, await runCppCommand(
+        clearCompletedTasks,
+        'DELETE /api/tasks/completed -> clear completed tasks'
+      ));
     }
 
     if (req.method === 'DELETE' && pathname.startsWith('/api/tasks/')) {
       const id = parseTaskId(pathname.slice('/api/tasks/'.length));
-      return sendJson(res, 200, await runCppCommand(() => removeTask(id)));
+      return sendJson(res, 200, await runCppCommand(
+        () => removeTask(id),
+        `DELETE /api/tasks/${id} -> remove task`
+      ));
     }
 
     return sendJson(res, 404, { error: 'Endpoint not found.' });

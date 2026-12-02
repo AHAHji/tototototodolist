@@ -1,4 +1,6 @@
 #include <iostream>
+#include <fstream>
+#include <sstream>
 #include <string>
 
 using namespace std;
@@ -16,9 +18,9 @@ public:
         done = false;
     }
 
-    void setTask(string t) {
+    void setTask(string t, bool taskDone = false) {
         title = t;
-        done = false;
+        done = taskDone;
     }
 
     void editTask(string t) {
@@ -33,8 +35,12 @@ public:
         done = false;
     }
 
-    bool isDone() {
+    bool isDone() const {
         return done;
+    }
+
+    string getTitle() const {
+        return title;
     }
 
     void show(int number) {
@@ -48,10 +54,49 @@ public:
     }
 };
 
+void loadTasks(Task tasks[], int &count) {
+    ifstream file("tasks.txt");
+    string line;
+
+    while (count < MAX && getline(file, line)) {
+        if (line.empty()) continue;
+
+        stringstream row(line);
+        string doneValue;
+        if (!getline(row, doneValue, '|') || (doneValue != "0" && doneValue != "1")) {
+            continue;
+        }
+
+        string title;
+        getline(row, title);
+        tasks[count].setTask(title, doneValue == "1");
+        count++;
+    }
+}
+
+void saveTasks(const Task tasks[], int count) {
+    ofstream file("tasks.txt", ios::trunc);
+    if (!file) {
+        cerr << "Could not open tasks.txt for saving.\n";
+        return;
+    }
+
+    for (int i = 0; i < count; i++) {
+        file << (tasks[i].isDone() ? 1 : 0) << "|" << tasks[i].getTitle() << "\n";
+    }
+    file.flush();
+    const bool writeFailed = !file;
+    file.close();
+    if (writeFailed || file.fail()) {
+        cerr << "Could not save tasks.txt.\n";
+    }
+}
+
 int main() {
     Task tasks[MAX];
     int count = 0;
     int choice;
+    loadTasks(tasks, count);
 
     do {
         cout << "\n--- TO-DO LIST ---\n";
@@ -76,6 +121,7 @@ int main() {
                 getline(cin, text);
                 tasks[count].setTask(text);
                 count++;
+                saveTasks(tasks, count);
                 cout << "Task added.\n";
             } else {
                 cout << "List is full.\n";
@@ -116,6 +162,7 @@ int main() {
             cin >> num;
             if (num >= 1 && num <= count) {
                 tasks[num - 1].markComplete();
+                saveTasks(tasks, count);
                 cout << "Marked as complete.\n";
             } else {
                 cout << "Invalid task number.\n";
@@ -127,6 +174,7 @@ int main() {
             cin >> num;
             if (num >= 1 && num <= count) {
                 tasks[num - 1].markIncomplete();
+                saveTasks(tasks, count);
                 cout << "Marked as incomplete.\n";
             } else {
                 cout << "Invalid task number.
@@ -143,6 +191,7 @@ int main() {
                 cout << "Enter new task title: ";
                 getline(cin, newText);
                 tasks[num - 1].editTask(newText);
+                saveTasks(tasks, count);
                 cout << "Task updated.\n";
             } else {
                 cout << "Invalid task number.\n";
@@ -157,6 +206,7 @@ int main() {
                     tasks[i] = tasks[i + 1];
                 }
                 count--;
+                saveTasks(tasks, count);
                 cout << "Task removed.\n";
             } else {
                 cout << "Invalid task number.\n";
@@ -171,6 +221,7 @@ int main() {
                 }
             }
             count = newCount;
+            saveTasks(tasks, count);
             cout << "Completed tasks cleared.\n";
         }
         else if (choice == 0) {
